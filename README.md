@@ -70,7 +70,7 @@ no account, and nothing to install beyond Python. The task list is a JSON file i
     **reviewed, not approved** (you only commented and every thread you're in is resolved: likely the
     approve you forgot), waiting on the author, approved.
   - **A shared order** for the team's PRs, if you name one ([below](#shared-order)): a PR in it says its
-    place and status (**#3 · Review now**), Reviewing lists the queued ones first, in that order, and
+    place and status (**#3 · Code review**), Reviewing lists the queued ones first, in that order, and
     **↑ ↓** move one in it for the whole team.
   - Click a card's title to fold it to just the title, and again to open it; Docket remembers which
     are folded.
@@ -127,23 +127,25 @@ The page's port is `$DOCKET_PORT` (default 8766).
 ### A shared order for PRs <a id="shared-order"></a>
 
 When a repo has more open PRs than anyone can keep in their head, keep one ranked list the whole team
-sees: a GitHub Project with the PRs as items, dragged into the order you'll review and merge them, and a
-**Status** field (Merge now, Review now, Next, Parked; any name with "now" in it is shown bold). Name it
-in settings.json:
+sees: a Linear view with one issue per PR (the PR attached to it), grouped by status (Code review, In
+Progress, On hold…) and dragged by hand into the order you'll review and merge them within each. Linear
+keeps that hand order for everyone. Name the view in settings.json:
 
 ```json
-{"queues": ["https://github.com/orgs/matter-labs/projects/123"]}
+{"queues": ["https://linear.app/your-workspace/view/<the view's id>"]}
 ```
 
-Docket reads it with `gh` along with your PRs (every few minutes; archived items and merged or closed PRs
-are left out). `gh` needs the project scope once: `gh auth refresh -s project` (`read:project` to only read it).
+Docket reads it with your Linear key (`"linear_key"`, [below](#linear)) along with your PRs, every few
+minutes: the view's open issues, in its order (by status, the way the view groups them, then by hand). A
+status with "review" or "now" in its name is shown bold.
 
-Your tasks about a PR in it (a review, your agent's PR, a Linear issue that links it) are **team work**: purple,
-with their place (**team #3 · Review now**), and in Work whether or not you placed them. Among themselves they
-keep the team's order; your other tasks go anywhere between them. A drag that would put one past another is
-shown as the team has it. **↑ ↓** on one (in Work, or on the PR in Reviewing) moves it a place in the Project on
-GitHub, for everyone: each Docket has it at its next read. A PR whose Status says Parked keeps its place label
-but isn't team work.
+Your tasks about a PR in it (a review, your agent's PR, a link to it, or the Linear issue itself) are **team
+work**: purple, with their place (**team #3 · Code review**), and in Work whether or not you placed them.
+Among themselves they keep the team's order; your other tasks go anywhere between them. A drag that would put
+one past another is shown as the team has it. **↑ ↓** on one (in Work, or on the PR in Reviewing) moves its
+issue a place within its status in Linear, for everyone: each Docket has it at its next read. Moving one past
+the end of its status would change its status: do that in Linear. An issue on hold keeps its place label but
+isn't team work.
 
 ### Your agent (aag)
 
@@ -181,7 +183,7 @@ kind on one stay yours. Your done or drop stays until its next move changes, and
 merged or closed PR gives it. With the local aag, its
 workdir joins `agent_paths`, so its agents' sessions are only counted.
 
-### Work (Linear)
+### Work (Linear) <a id="linear"></a>
 
 Real work lives in Linear: every deep task belongs to a Linear issue. With `linear_key` in
 `settings.json` (Linear: Settings → Security & access → Personal API keys), Docket reads Linear every 5

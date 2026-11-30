@@ -29,24 +29,27 @@ window.docketPage = function (el, opts = {}) {
   const PRI = ["P0", "P1", "P2"];
   const pri = (t) => (t.star ? -1 : 0) + ((PRI.indexOf(t.priority) + 4) % 4);
   const place = (d, t) => { const i = teamOrder(d).indexOf(t.id); return i < 0 ? Infinity : i; };
-  // The team's shared order (a GitHub Project in settings "queues"; app.py reads it). A task about a PR in it
-  // (its review, its links, your agent's PR) has the PR's place there: "team #3 · Review now". One that isn't
-  // Parked is team work: purple, in Work, and in the team's order among the others like it (teamOrder).
+  // The team's shared order (a Linear view in settings "queues"; app.py reads it): one issue per PR, by status
+  // and then by hand. A task about one (its review, its links, your agent's PR, or the Linear issue itself) has
+  // its place there: "team #3 · Code review". One that isn't on hold is team work: purple, in Work, and in the
+  // team's order among the others like it (teamOrder).
+  const PARKED = /park|hold/i;  // on hold: keeps its place label, but isn't team work
   const prKey = (u) => { const m = String(u || "").match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/i); return m ? m[1].toLowerCase() + "#" + m[2] : null; };
   const teamCache = new WeakMap();
   function teamOf(d, t) {
     let m = teamCache.get(d);
     if (!m) {
       m = new Map();
-      for (const q of (d.prs || {}).queues || []) for (const p of q.prs || []) {
-        const k = prKey(p.url);
-        if (k && !m.has(k)) m.set(k, { ...p, queue: q.name, queueUrl: q.url, of: q.count, parked: /park/i.test(p.status || "") });
+      for (const q of (d.prs || {}).queues || []) for (const x of q.items || []) {
+        const e = { ...x, queue: q.name, queueUrl: q.url, of: q.count, parked: PARKED.test(x.status || "") };
+        for (const k of [...(x.prs || []).map(prKey), "lin:" + x.key]) if (k && !m.has(k)) m.set(k, e);
       }
       teamCache.set(d, m);
     }
     const f = t.aag && (((d.aag || {}).feed || {}).tasks || []).find((x) => "aag-" + x.id === t.id);
     const urls = [t.review, ...(t.sources || []).map((s) => s.link), f && f.pr && f.pr.url];
-    return urls.map((u) => m.get(prKey(u))).filter(Boolean).sort((a, b) => a.rank - b.rank)[0] || null;
+    const keys = [...urls.map(prKey), t.linear && t.linear.key && "lin:" + t.linear.key];
+    return keys.map((k) => k && m.get(k)).filter(Boolean).sort((a, b) => a.rank - b.rank)[0] || null;
   }
   const live = (t) => t.status === "open" || t.status === "waiting";
   const teamRank = (d, t) => { const q = t && live(t) && teamOf(d, t); return q && !q.parked ? q.rank : null; };
@@ -179,15 +182,15 @@ window.docketPage = function (el, opts = {}) {
   const PR = { ready: "go", conflicts: "bad", "CI failing": "bad", "changes requested": "bad", "CI running": "wait", "needs review": "wait", draft: "",
                "review requested": "bad", "re-requested": "bad", "new commits": "bad", "not approved": "bad", "waiting on author": "wait", approved: "go" };
   let prTab = "mine"; try { prTab = localStorage.getItem("docket-pr-tab") || "mine"; } catch {}
-  // a PR's place in the team's shared order (a GitHub Project in settings "queues"): "#3 · Review now"
-  const qPlace = (x) => x.queue ? ` · <a class="qp${/now/i.test(x.queue.status) ? " now" : ""}" href="${esc(x.queue.url)}" target="_blank" rel="noopener"
-      title="${esc(x.queue.name)}: ${x.queue.rank} of ${x.queue.of}">#${x.queue.rank}${x.queue.status ? " · " + esc(x.queue.status) : ""}</a>` : "";
+  // a PR's place in the team's shared order (a Linear view in settings "queues"): "#3 · Code review", to its issue
+  const qPlace = (x) => x.queue ? ` · <a class="qp${/now|review/i.test(x.queue.status) ? " now" : ""}" href="${esc(x.queue.issue || x.queue.url)}" target="_blank" rel="noopener"
+      title="${esc(x.queue.key)} in ${esc(x.queue.name)}: ${x.queue.rank} of ${x.queue.of}">#${x.queue.rank}${x.queue.status ? " · " + esc(x.queue.status) : ""}</a>` : "";
   function prs(data) {
     const p = data.prs || {}, cutoff = Date.now() - 14 * 86400e3, recent = (l) => (l || []).filter((x) => x.queue || Date.parse(x.updated + "Z") >= cutoff);
     const mine = recent(p.items), rev = recent(p.reviewing), list = prTab === "reviewing" ? rev : mine;
     const all = (prTab === "reviewing" ? p.reviewing : p.items) || [], older = all.length - list.length;
-    const row = (x) => `<div class="pr${x.queue && !/park/i.test(x.queue.status) ? " team" : ""}"><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a>
-      <div class="s"><span class="st ${PR[x.state] || ""}">${esc(x.state === "not approved" ? "reviewed, not approved" : x.state)}</span>${qPlace(x)}${x.queue ? moves(x.url, x.queue.name, "data-qmove") : ""}${x.draft && x.state !== "draft" ? " · draft" : ""}
+    const row = (x) => `<div class="pr${x.queue && !PARKED.test(x.queue.status) ? " team" : ""}"><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a>
+      <div class="s"><span class="st ${PR[x.state] || ""}">${esc(x.state === "not approved" ? "reviewed, not approved" : x.state)}</span>${qPlace(x)}${x.queue ? moves(x.queue.key, x.queue.name, "data-qmove") : ""}${x.draft && x.state !== "draft" ? " · draft" : ""}
         · ${esc(x.repo.split("/")[1])}#${x.number}${prTab === "reviewing" && x.author ? " · " + esc(x.author) : ""} · ${ago(Date.parse(x.updated + "Z") / 1000)}</div></div>`;
     const part = (title, states) => { const l = list.filter((x) => states.includes(x.state)); return l.length ? `<div class="sub">${title}</div>` + l.map(row).join("") : ""; };
     const body = prTab === "reviewing"
@@ -201,22 +204,22 @@ window.docketPage = function (el, opts = {}) {
       + (body || `<p class="empty">${p.loading ? "Reading your PRs…" : prTab === "reviewing" ? "Nothing to review from the last two weeks." : "No open PRs in the last two weeks."}</p>`)
       + `<p class="meta" style="margin:8px 0 0">${older ? `+ ${older} older · ` : ""}${(p.queues || []).map((q) => `<a href="${esc(q.url)}" target="_blank" rel="noopener">${esc(q.name)} ↗</a> · `).join("")}<a href="https://github.com/pulls${prTab === "reviewing" ? "/review-requested" : ""}" target="_blank" rel="noopener">All on GitHub ↗</a></p>`;
   }
-  // one place up or down in the shared order, on GitHub: everyone's Docket follows at its next read
-  const moves = (url, queue, attr) => ["up", "down"].map((dir) => `<button class="linkish qmove" ${attr}="${dir}" data-pr="${esc(url)}"
-      title="One place ${dir} in ${esc(queue)}, on GitHub: everyone's Docket follows">${dir === "up" ? "↑" : "↓"}</button>`).join("");
+  // one place up or down in the shared order (within its status), in Linear: everyone's Docket follows at its next read
+  const moves = (key, queue, attr) => ["up", "down"].map((dir) => `<button class="linkish qmove" ${attr}="${dir}" data-key="${esc(key)}"
+      title="One place ${dir} in ${esc(queue)}, in Linear: everyone's Docket follows">${dir === "up" ? "↑" : "↓"}</button>`).join("");
   // a task's place in the shared order, on its row and its card, with ↑ ↓
   function teamChip(d, t, where) {
     const q = teamOf(d, t);
     if (!q) return "";
     const btns = ["up", "down"].map((dir) => `<button class="linkish qmove" ${where === "row" ? "data-row-act" : "data-act"}="queue_${dir}"
-      title="One place ${dir} in ${esc(q.queue)}, on GitHub: everyone's Docket follows">${dir === "up" ? "↑" : "↓"}</button>`).join("");
-    return `<a class="teamchip${q.parked ? " parked" : ""}" href="${esc(q.queueUrl)}" target="_blank" rel="noopener" title="${esc(q.queue)}: ${q.rank} of ${q.of}">team #${q.rank}${q.status ? " · " + esc(q.status) : ""}</a>${btns}`;
+      title="One place ${dir} in ${esc(q.queue)}, in Linear: everyone's Docket follows">${dir === "up" ? "↑" : "↓"}</button>`).join("");
+    return `<a class="teamchip${q.parked ? " parked" : ""}" href="${esc(q.issue || q.queueUrl)}" target="_blank" rel="noopener" title="${esc(q.key)} in ${esc(q.queue)}: ${q.rank} of ${q.of}">team #${q.rank}${q.status ? " · " + esc(q.status) : ""}</a>${btns}`;
   }
-  // what a move did, said on the page (docket.js shows data.notice): the PR's new place, or that it's at the end already
+  // what a move did, said on the page (docket.js shows data.notice): the issue's new place, or that it's at that end of its status
   function moved(was, out, dir) {
-    const now = was && teamOf(out, { sources: [{ link: was.url }], status: "open" }), n = was && was.url.split("/").pop();
-    if (now) out.notice = now.rank === was.rank ? `#${n} is ${dir === "up" ? "first" : "last"} in ${now.queue} already.`
-      : `#${n} is team #${now.rank} now (was #${was.rank}), on GitHub: everyone's Docket follows.`;
+    const now = was && teamOf(out, { linear: { key: was.key }, status: "open" }), n = was && was.key;
+    if (now) out.notice = now.rank === was.rank ? `${n} is ${dir === "up" ? "first" : "last"} in ${now.status || "its status"} already: moving it on is a status change, in Linear.`
+      : `${n} is team #${now.rank} now (was #${was.rank}), in Linear: everyone's Docket follows.`;
     return out;
   }
   const withTeam = (more) => (t, d, where) => [teamChip(d, t, where), more(t, d, where)].filter(Boolean).join(" · ");
@@ -408,7 +411,7 @@ window.docketPage = function (el, opts = {}) {
       actions: ["done", "snooze", "waiting", "drop", "open"],
       minutes: true,
       mark: (t) => (TEAM.has(t.id) ? "team" : ""),  // team work: purple
-      working: (t, action) => /^queue_/.test(action) ? `Moving it ${action.slice(6)} in the shared order on GitHub…` : "",
+      working: (t, action) => /^queue_/.test(action) ? `Moving it ${action.slice(6)} in the shared order in Linear…` : "",
       load,
       act: (t, action, value) => both(v, act(t, action, value)),
       reply: (t, text) => both(v, post("/reply", { id: t.id, text })),
@@ -429,9 +432,9 @@ window.docketPage = function (el, opts = {}) {
         if (blk && !e.target.closest("a")) { show(blk.dataset.view); views[blk.dataset.view].select(blk.dataset.task); return; }
         const mv = e.target.closest("button[data-qmove]");
         if (mv) {
-          const was = teamOf(d, { sources: [{ link: mv.dataset.pr }], status: "open" });
-          mv.textContent = "…"; mv.disabled = true;  // GitHub takes a moment
-          try { qError = ""; return moved(was, await both(v, post("/queue/move", { pr: mv.dataset.pr, dir: mv.dataset.qmove })), mv.dataset.qmove); }
+          const was = teamOf(d, { linear: { key: mv.dataset.key }, status: "open" });
+          mv.textContent = "…"; mv.disabled = true;  // Linear takes a moment
+          try { qError = ""; return moved(was, await both(v, post("/queue/move", { key: mv.dataset.key, dir: mv.dataset.qmove })), mv.dataset.qmove); }
           catch (err) { qError = err.message; return d; }
         }
         const b = e.target.closest("button[data-prtab]"); if (!b) return;
@@ -457,7 +460,7 @@ window.docketPage = function (el, opts = {}) {
     if (action === "queue_up" || action === "queue_down") {
       const q = teamOf(views.work.data || views.triage.data, t);
       if (!q) throw new Error("It isn't in the shared order any more.");
-      return moved(q, await post("/queue/move", { pr: q.url, dir: action.slice(6) }), action.slice(6));
+      return moved(q, await post("/queue/move", { key: q.key, dir: action.slice(6) }), action.slice(6));
     }
     if (action !== "restore") return post("/task", { id: t.id, action, value });
     // undo: back to the view, or the status and day, it had before

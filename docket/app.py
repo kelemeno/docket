@@ -292,7 +292,7 @@ SEARCH = {"mine": "is:pr is:open author:@me archived:false sort:updated-desc",
 PRS_EVERY = 180
 _prs = {"at": 0, "items": [], "reviewing": [], "error": None}
 _prs_lock = threading.Lock()
-_queue_data = []  # the shared orders as last read (_read_queue), for moving a PR in one
+_queue_data = []  # the shared orders as last read (_read_queue), for moving an issue in one
 _moves = [0]  # moves made here: a read that began before one doesn't put the old order back
 
 
@@ -356,117 +356,127 @@ def _pr(n, state):
             "author_id": (n.get("author") or {}).get("databaseId"), "draft": bool(n.get("isDraft")), "state": state}
 
 
-# A shared order for PRs: GitHub Projects named in settings "queues" (their URLs), each one list of PRs in
-# the order the team set by dragging, with a Status (Merge now, Review now, Next, Parked…). A PR in one
-# shows its place and status, and the PRs you review sort by it.
-QUEUE = ("query($login:String!,$n:Int!,$after:String){owner:%s(login:$login){projectV2(number:$n){id title url "
-         "items(first:100,after:$after,orderBy:{field:POSITION,direction:ASC}){pageInfo{hasNextPage endCursor} "
-         "nodes{id isArchived content{... on PullRequest{url state}} "
-         "fieldValueByName(name:\"Status\"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}}}")
-QUEUE_URL = re.compile(r"^https://github\.com/(orgs|users)/([^/]+)/projects/(\d+)")
+# A shared order for PRs: a Linear view named in settings "queues" (its URL), as the team keeps it there: one
+# issue per PR (the PR attached to it), grouped by status (Code review, In Progress, On hold…) and in the order
+# dragged by hand within each, which Linear keeps for everyone. A PR in it shows its place and status, and the
+# PRs you review sort by it.
+VIEW_URL = re.compile(r"^https://linear\.app/[^/]+/view/([\w-]+)")
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+VIEW = ("query($id:String!,$after:String){customView(id:$id){name viewPreferencesValues{issueGrouping} "
+        "issues(first:100,after:$after,filter:{state:{type:{nin:[\"completed\",\"canceled\"]}}}){pageInfo{hasNextPage endCursor} "
+        "nodes{id identifier url sortOrder state{id name type position} attachments{nodes{url}}}}}}")
+STATE_TYPES = ["triage", "backlog", "unstarted", "started", "completed", "canceled"]  # Linear's column order
 
 
-def _read_queue(gh, url):
-    """A queue's open PRs in its order: {"name", "url", "prs": [(pr url, status)]}, and for moving one (move_queued)
-    the project's "id", each open PR's item id ("ids": {pr url: item id}) and every item id in order ("order").
-    Up to 500 items."""
-    m = QUEUE_URL.match(url or "")
+def _view_id(url):
+    m = VIEW_URL.match(url or "")
     if not m:
-        raise RuntimeError(f"not a GitHub project: {url}")
-    kind, login, number = m.groups()
-    q, after, name, items = QUEUE % ("organization" if kind == "orgs" else "user"), None, url, []
-    pid, ids, order = None, {}, []
+        if re.match(r"^https://github\.com/(orgs|users)/[^/]+/projects/", url or ""):
+            raise RuntimeError(f"Docket reads the shared order from a Linear view now, not a GitHub Project: put the view's URL in \"queues\" ({url})")
+        raise RuntimeError(f"not a Linear view: {url}")
+    seg = m.group(1)
+    return seg if UUID.match(seg) else seg.rsplit("-", 1)[-1]  # a link's name-slug-<id>, or its id
+
+
+def _read_queue(url):
+    """A view's open issues in its order: {"name", "url", "items": [{"id", "key", "url", "status", "group", "sort",
+    "prs": [pr_key…]}]}. Up to 500 issues; Linear's own key (settings "linear_key")."""
+    from . import linear
+    k, after, nodes, name, grouped = linear.key(), None, [], url, True
+    if not k:
+        raise RuntimeError("the shared order is a Linear view: put a Linear API key in settings.json (\"linear_key\")")
     for _ in range(5):
-        r = subprocess.run([gh, "api", "graphql", "-f", "query=" + q, "-f", f"login={login}", "-F", f"n={number}",
-                            *(["-f", f"after={after}"] if after else [])], env=_env(), capture_output=True, text=True, timeout=40)
-        if r.returncode != 0:
-            err = (r.stderr or r.stdout).strip()
-            raise RuntimeError("gh needs the read:project scope: gh auth refresh -s read:project" if "read:project" in err else err[-200:])
-        proj = ((json.loads(r.stdout).get("data") or {}).get("owner") or {}).get("projectV2")
-        if not proj:
+        v = linear._post(k, VIEW, {"id": _view_id(url), "after": after}).get("customView")
+        if not v:
             raise RuntimeError(f"can't read {url}")
-        name, page, pid = proj.get("title") or name, proj["items"], proj.get("id")
-        order += [i["id"] for i in page["nodes"] if i.get("id")]
-        shown = [i for i in page["nodes"] if not i.get("isArchived") and (i.get("content") or {}).get("state") == "OPEN"]
-        items += [(i["content"]["url"], (i.get("fieldValueByName") or {}).get("name") or "") for i in shown]
-        ids.update((i["content"]["url"], i["id"]) for i in shown if i.get("id"))
-        if not page["pageInfo"]["hasNextPage"]:
+        name = v.get("name") or name
+        grouped = ((v.get("viewPreferencesValues") or {}).get("issueGrouping") or "workflowState") == "workflowState"
+        nodes += v["issues"]["nodes"]
+        if not v["issues"]["pageInfo"]["hasNextPage"]:
             break
-        after = page["pageInfo"]["endCursor"]
-    return {"name": name, "url": url, "prs": items, "id": pid, "ids": ids, "order": order}
+        after = v["issues"]["pageInfo"]["endCursor"]
+    items = []
+    for n in nodes:
+        st = n.get("state") or {}
+        group = (STATE_TYPES.index(st["type"]) if st.get("type") in STATE_TYPES else 9, st.get("position") or 0, st.get("id")) if grouped else None
+        prs = list(dict.fromkeys(k for k in (tasks.pr_key(a.get("url")) for a in (n.get("attachments") or {}).get("nodes") or []) if k))
+        items.append({"id": n["id"], "key": n["identifier"], "url": n["url"] if str(n.get("url")).startswith("https://") else "",
+                      "status": st.get("name") or "", "group": group, "sort": n.get("sortOrder") or 0, "prs": prs})
+    items.sort(key=lambda x: (x["group"] or (), x["sort"]))
+    return {"name": name, "url": url, "items": items}
 
 
-MOVE = ("mutation($p:ID!,$i:ID!,$a:ID){updateProjectV2ItemPosition(input:{projectId:$p,itemId:$i,afterId:$a})"
-        "{items(first:1){nodes{id}}}}")
+MOVE = "mutation($i:String!,$s:Float!){issueUpdate(id:$i,input:{sortOrder:$s}){success}}"
 
 
-def _after(qu, pr, step):
-    """Where a PR goes one place up (step -1) or down (+1) among the queue's open PRs: the item id it's put
-    after (None: first), or False when it's at that end already."""
-    shown = [u for u, _ in qu["prs"]]
-    at = shown.index(pr)
-    to = at + step
-    if to < 0 or to >= len(shown):
-        return False
-    if step > 0:
-        return qu["ids"][shown[to]]
-    full = qu["order"].index(qu["ids"][shown[to]])  # above the one above: after whatever item is before that one
-    return qu["order"][full - 1] if full > 0 else None
+def _new_sort(qu, key, step):
+    """The sortOrder that puts an issue one place up (step -1) or down (+1) within its status: past its
+    neighbour, halfway to the one after that (or a step beyond, at the end). None when it's at that end of its
+    status already: moving it on would change its status, which is the team's call in Linear."""
+    items = qu["items"]
+    at = next(i for i, x in enumerate(items) if x["key"] == key)
+    to, group = at + step, items[at]["group"]
+    if not 0 <= to < len(items) or items[to]["group"] != group:
+        return None
+    beyond = to + step
+    if 0 <= beyond < len(items) and items[beyond]["group"] == group:
+        return (items[to]["sort"] + items[beyond]["sort"]) / 2
+    return items[to]["sort"] + step
 
 
 def move_queued(body):
-    """POST /queue/move {pr, dir: up|down}: the PR one place up or down in its shared order, on GitHub, so
-    everyone's Docket has it at their next read; this one has it at once."""
-    pr, step = str(body.get("pr") or ""), {"up": -1, "down": 1}.get(body.get("dir"))
-    gh = _which("gh")
-    if not gh or step is None:
-        raise ValueError("gh isn't installed" if not gh else "dir is up or down")
+    """POST /queue/move {key, dir: up|down}: the issue (a queued PR) one place up or down in its shared order,
+    in Linear, so everyone has it at their next read; this Docket has it at once."""
+    from . import linear
+    key, step = str(body.get("key") or ""), {"up": -1, "down": 1}.get(body.get("dir"))
+    if step is None:
+        raise ValueError("dir is up or down")
     with _prs_lock:
-        qu = next((q for q in _queue_data if pr in q["ids"]), None)
+        qu = next((q for q in _queue_data if any(x["key"] == key for x in q["items"])), None)
     if not qu:
-        raise ValueError("that PR isn't in a shared order (or it was read before its move): try again in a minute")
-    after = _after(qu, pr, step)
-    if after is not False:
-        r = subprocess.run([gh, "api", "graphql", "-f", "query=" + MOVE, "-f", f"p={qu['id']}", "-f", f"i={qu['ids'][pr]}",
-                            *(["-f", f"a={after}"] if after else [])], env=_env(), capture_output=True, text=True, timeout=40)
-        if r.returncode != 0:
-            err = (r.stderr or r.stdout).strip()
-            raise RuntimeError("gh needs the project scope to move PRs: gh auth refresh -s project"
-                               if "scope" in err.lower() else err[-200:])
-    # the queue as GitHub has it now, worked out here: a read of the whole project takes seconds (more when GitHub
-    # is slow), so the page has the move at once and the next read, soon, checks it
-    prs, at, order = list(qu["prs"]), [u for u, _ in qu["prs"]].index(pr), [i for i in qu["order"] if i != qu["ids"][pr]]
-    if after is not False:
-        prs.insert(at + step, prs.pop(at))
-        order.insert(order.index(after) + 1 if after in order else 0, qu["ids"][pr])
-    fresh = {**qu, "prs": prs, "order": order if after is not False else qu["order"]}
-    with _prs_lock:
-        _queue_data[:] = [fresh if q["url"] == qu["url"] else q for q in _queue_data]
-        _moves[0] += 1
-        _publish_queues()
-        _prs["at"] = min(_prs["at"], time.time() - PRS_EVERY + 30)  # read again in half a minute
+        raise ValueError("that isn't in a shared order (or it was read before its move): try again in a minute")
+    sort = _new_sort(qu, key, step)
+    if sort is not None:
+        item = next(x for x in qu["items"] if x["key"] == key)
+        if not (linear._post(linear.key(), MOVE, {"i": item["id"], "s": sort}).get("issueUpdate") or {}).get("success"):
+            raise RuntimeError("Linear didn't take the move")
+        # the order as Linear has it now, worked out here: the page has it at once, and the next read, soon, checks it
+        items = sorted(({**x, "sort": sort} if x["key"] == key else x for x in qu["items"]), key=lambda x: (x["group"] or (), x["sort"]))
+        with _prs_lock:
+            _queue_data[:] = [{**qu, "items": items} if q["url"] == qu["url"] else q for q in _queue_data]
+            _moves[0] += 1
+            _publish_queues()
+            _prs["at"] = min(_prs["at"], time.time() - PRS_EVERY + 30)  # read again in half a minute
+
+
+def _pr_url(k):
+    repo, n = k.split("#")
+    return f"https://github.com/{repo}/pull/{n}"
 
 
 def _publish_queues():
     """The shared orders as the page has them (call with _prs_lock): each PR's place on the PRs, and every
-    queued PR, for the tasks about one."""
+    queued issue with its PRs, for the tasks about one."""
     for p in [*_prs.get("items", []), *_prs.get("reviewing", [])]:
         p.pop("queue", None)
     _place(_prs.get("items", []), _queue_data)
     _prs["reviewing"] = _by_queue(_place(_prs.get("reviewing", []), _queue_data))
-    _prs["queues"] = [{"name": q["name"], "url": q["url"], "count": len(q["prs"]),
-                       "prs": [{"url": u, "rank": i + 1, "status": s[:40]} for i, (u, s) in enumerate(q["prs"])]}
+    _prs["queues"] = [{"name": q["name"][:80], "url": q["url"], "count": len(q["items"]),
+                       "items": [{"key": x["key"], "issue": x["url"], "rank": i + 1, "status": x["status"][:40],
+                                  "prs": [_pr_url(k) for k in x["prs"]]} for i, x in enumerate(q["items"])]}
                       for q in _queue_data]
 
 
 def _place(prs, queues):
-    """Each PR gets its place in the first queue that has it: "queue" = {name, url, rank, of, status}."""
+    """Each PR gets its place in the first queue that has it: "queue" = {name, url, rank, of, status, key, issue}."""
     for p in prs:
+        k = tasks.pr_key(p["url"])
         for qu in queues:
-            at = next((i for i, (u, _) in enumerate(qu["prs"]) if u == p["url"]), None)
+            at = next((i for i, x in enumerate(qu["items"]) if k in x["prs"]), None)
             if at is not None:
-                p["queue"] = {"name": qu["name"][:80], "url": qu["url"], "rank": at + 1, "of": len(qu["prs"]),
-                              "status": qu["prs"][at][1][:40]}
+                x = qu["items"][at]
+                p["queue"] = {"name": qu["name"][:80], "url": qu["url"], "rank": at + 1, "of": len(qu["items"]),
+                              "status": x["status"][:40], "key": x["key"], "issue": x["url"]}
                 break
     return prs
 
@@ -513,7 +523,7 @@ def _read_prs():
         mine, queues, qerr = [_pr(n, _pr_state(n)) for n in found["mine"]], [], None
         for url in store.settings().get("queues") or []:
             try:
-                queues.append(_read_queue(gh, url))
+                queues.append(_read_queue(url))
             except Exception as e:
                 qerr = str(e)[-200:]
         with _prs_lock:

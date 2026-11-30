@@ -361,55 +361,60 @@ class Prs(unittest.TestCase):
 
     def test_a_shared_queue_places_prs_and_orders_the_ones_you_review(self):
         url = lambda n: f"https://github.com/Org/repo/pull/{n}"
-        page = lambda nodes, more=False: mock.Mock(returncode=0, stdout=json.dumps({"data": {"owner": {"projectV2": {
-            "title": "merge queue", "url": "x", "items": {"pageInfo": {"hasNextPage": more, "endCursor": "c"}, "nodes": nodes}}}}}))
-        item = lambda n, st, state="OPEN", arch=False: {"isArchived": arch, "content": {"url": url(n), "state": state},
-                                                         "fieldValueByName": {"name": st} if st else None}
-        q = "https://github.com/orgs/Org/projects/4"
-        with mock.patch.object(app.subprocess, "run", side_effect=[
-                page([item(3, "Merge now"), item(9, "", "MERGED"), item(8, "Parked", arch=True)], True), page([item(1, "Review now")])]) as run:
-            got = app._read_queue("gh", q)
-        self.assertEqual(got["prs"], [(url(3), "Merge now"), (url(1), "Review now")])
-        self.assertIn("after=c", run.call_args.args[0])
-        prs = [{"url": url(n), "updated": u} for n, u in ((5, "2026-03-02T12:00"), (1, "2026-03-01T00:00"), (3, "2026-02-01T00:00"))]
+        st = lambda name, pos: {"id": name, "name": name, "type": "started", "position": pos}
+        node = lambda key, state, sort, *prs: {"id": "id-" + key, "identifier": key, "url": f"https://linear.app/x/issue/{key}",
+                                               "sortOrder": sort, "state": state, "attachments": {"nodes": [{"url": u} for u in prs]}}
+        review, hold = st("Code review", 2), st("On hold", 3)
+        page = lambda nodes, more=False: {"customView": {"name": "review queue", "viewPreferencesValues": {"issueGrouping": "workflowState"},
+                                                         "issues": {"pageInfo": {"hasNextPage": more, "endCursor": "c"}, "nodes": nodes}}}
+        q = "https://linear.app/x/view/review-queue-0123456789ab"
+        from docket import linear
+        with mock.patch.object(linear, "key", return_value="k"), mock.patch.object(linear, "_post", side_effect=[
+                page([node("A-9", hold, -50, url(9)), node("A-3", review, 20, url(3) + "/files")], True),
+                page([node("A-1", review, 10, url(1), "https://linear.app/x/doc")])]) as post:
+            got = app._read_queue(q)
+        self.assertEqual([(x["key"], x["status"]) for x in got["items"]], [("A-1", "Code review"), ("A-3", "Code review"), ("A-9", "On hold")])
+        self.assertEqual(got["items"][1]["prs"], ["org/repo#3"])
+        self.assertEqual(post.call_args.args[2], {"id": "0123456789ab", "after": "c"})
+        prs = [{"url": url(n), "updated": u} for n, u in ((5, "2026-03-02T12:00"), (3, "2026-03-01T00:00"), (1, "2026-02-01T00:00"))]
         out = app._by_queue(app._place(prs, [got]))
-        self.assertEqual([p["url"] for p in out], [url(3), url(1), url(5)])
-        self.assertEqual(out[1]["queue"], {"name": "merge queue", "url": q, "rank": 2, "of": 2, "status": "Review now"})
-        with self.assertRaises(RuntimeError):
-            app._read_queue("gh", "https://github.com/Org/repo")
+        self.assertEqual([p["url"] for p in out], [url(1), url(3), url(5)])
+        self.assertEqual(out[1]["queue"], {"name": "review queue", "url": q, "rank": 2, "of": 3, "status": "Code review", "key": "A-3",
+                                           "issue": "https://linear.app/x/issue/A-3"})
+        for bad in ("https://github.com/orgs/Org/projects/4", "https://linear.app/x/issue/A-1"):
+            with self.assertRaises(RuntimeError), mock.patch.object(linear, "key", return_value="k"):
+                app._read_queue(bad)
 
-    def test_moving_a_queued_pr_moves_it_on_github_among_the_open_ones(self):
-        url = lambda n: f"https://github.com/Org/repo/pull/{n}"
-        q = "https://github.com/orgs/Org/projects/4"
-        # items in GitHub's order: I1 (#1), I2 (#2 merged: not shown), I3 (#3), I4 (#4)
-        qu = {"name": "merge queue", "url": q, "id": "P", "prs": [(url(1), "Review now"), (url(3), ""), (url(4), "Next")],
-              "ids": {url(1): "I1", url(3): "I3", url(4): "I4"}, "order": ["I1", "I2", "I3", "I4"]}
-        self.assertEqual(app._after(qu, url(4), -1), "I2")  # above #3: after what's before #3
-        self.assertIsNone(app._after(qu, url(3), -1))  # above #1: first
-        self.assertEqual(app._after(qu, url(1), 1), "I3")
-        self.assertIs(app._after(qu, url(1), -1), False)
-        self.assertIs(app._after(qu, url(4), 1), False)
-        moved = {**qu, "prs": [(url(1), "Review now"), (url(4), "Next"), (url(3), "")], "order": ["I1", "I2", "I4", "I3"]}
-        with mock.patch.object(app, "_queue_data", [qu]), mock.patch.object(app, "_which", return_value="gh"), \
-                mock.patch.dict(app._prs, {"at": 0}), \
-                mock.patch.dict(app._prs, {"items": [], "reviewing": [{"url": url(4), "updated": "x"}]}), \
-                mock.patch.object(app.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="{}")) as run:
+    def test_moving_a_queued_issue_moves_it_in_linear_within_its_status(self):
+        it = lambda key, group, sort: {"id": "id-" + key, "key": key, "url": "", "status": f"S{group}", "group": (3, group), "sort": sort, "prs": []}
+        q = "https://linear.app/x/view/0123456789ab"
+        qu = {"name": "review queue", "url": q, "items": [it("A-1", 1, 10), it("A-2", 1, 20), it("A-4", 1, 40), it("A-7", 2, -5)]}
+        self.assertEqual(app._new_sort(qu, "A-4", -1), 15)  # above A-2: halfway between A-1 and A-2
+        self.assertEqual(app._new_sort(qu, "A-2", -1), 9)  # above A-1: first
+        self.assertEqual(app._new_sort(qu, "A-1", 1), 30)
+        self.assertEqual(app._new_sort(qu, "A-2", 1), 41)  # below A-4, the last of its status: not halfway into the next
+        self.assertIsNone(app._new_sort(qu, "A-1", -1))
+        self.assertIsNone(app._new_sort(qu, "A-4", 1))  # next is another status: that's a status change
+        from docket import linear
+        with mock.patch.object(app, "_queue_data", [qu]), mock.patch.dict(app._prs, {"at": 0}), \
+                mock.patch.dict(app._prs, {"items": [], "reviewing": []}), mock.patch.object(linear, "key", return_value="k"), \
+                mock.patch.object(linear, "_post", return_value={"issueUpdate": {"success": True}}) as post:
             app._queue_data[:] = [qu]
-            app.move_queued({"pr": url(4), "dir": "up"})
-            self.assertIn("a=I2", run.call_args.args[0])
-            self.assertIn("i=I4", run.call_args.args[0])
-            self.assertEqual(app._prs["reviewing"][0]["queue"]["rank"], 2)
-            self.assertEqual([x["url"] for x in app._prs["queues"][0]["prs"]], [url(1), url(4), url(3)])
-            run.reset_mock()
-            app.move_queued({"pr": url(1), "dir": "up"})  # at the top already: nothing to tell GitHub
-            run.assert_not_called()
+            app.move_queued({"key": "A-4", "dir": "up"})
+            self.assertEqual(post.call_args.args[2], {"i": "id-A-4", "s": 15})
+            self.assertEqual([x["key"] for x in app._prs["queues"][0]["items"]], ["A-1", "A-4", "A-2", "A-7"])
+            post.reset_mock()
+            app.move_queued({"key": "A-1", "dir": "up"})  # at the top of its status already: nothing to tell Linear
+            post.assert_not_called()
             with self.assertRaises(ValueError):
-                app.move_queued({"pr": url(9), "dir": "up"})
+                app.move_queued({"key": "A-99", "dir": "up"})
             # worked out here, not read again (a read takes seconds): the next read, soon, checks it
             with mock.patch.object(app, "_read_queue", side_effect=AssertionError("read at once")):
-                app.move_queued({"pr": url(3), "dir": "up"})
-            self.assertEqual([x["url"] for x in app._prs["queues"][0]["prs"]], [url(1), url(3), url(4)])
-            self.assertEqual(app._queue_data[0]["order"], ["I1", "I2", "I3", "I4"])  # the next move is worked out from it
+                app.move_queued({"key": "A-2", "dir": "up"})
+            self.assertEqual([x["key"] for x in app._queue_data[0]["items"]], ["A-1", "A-2", "A-4", "A-7"])
+            post.return_value = {"issueUpdate": {"success": False}}
+            with self.assertRaises(RuntimeError):
+                app.move_queued({"key": "A-4", "dir": "up"})
 
     def test_a_review_you_approved_closes_without_a_refresh(self):
         url = "https://github.com/Org/repo/pull/7"
