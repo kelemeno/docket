@@ -89,7 +89,7 @@ window.docketPage = function (el, opts = {}) {
     const mine = open.filter((t) => place(d, t) < Infinity).sort((a, b) => byOrder(a, b, d));
     const rest = open.filter((t) => place(d, t) === Infinity);
     const deep = rest.filter(work).sort((a, b) => level(d, a)[0] - level(d, b)[0] || level(d, a)[1] - level(d, b)[1] || pri(a) - pri(b));
-    const quick = rest.filter(triage).sort((a, b) => pri(a) - pri(b));
+    const quick = rest.filter((t) => triage(t, d)).sort((a, b) => pri(a) - pri(b));
     const out = [];
     for (let [s, e] of gaps) {
       while (e - s >= 15 && mine.length) {  // yours, in your order: deep ones need 30 minutes, or wait for the next gap
