@@ -6,7 +6,7 @@
 //                                      assistant: what the reply box calls Claude (default "Claude"),
 //                                      foot(data): the line under the side panel })
 //
-// Needs esc.js and docket.js loaded first, and the server's /state, /task, /reply and /refresh.
+// Needs esc.js and docket.js loaded first, and the server's /state, /task, /reply, /send and /refresh.
 window.docketPage = function (el, opts = {}) {
   async function post(path, body) {
     let res;
@@ -415,6 +415,7 @@ window.docketPage = function (el, opts = {}) {
       load,
       act: (t, action, value) => both(v, act(t, action, value)),
       reply: (t, text) => both(v, post("/reply", { id: t.id, text })),
+      send: (t, text) => both(v, post("/send", { id: t.id, text })),
       refresh: () => opts.run && opts.run.click(),
       side: (d) => card("today", "Today", meetings(d)) + (d.aag ? card("agent", "Your agent", agent(d)) : "") + card("prs", "Pull requests", prs(d))
         + card("sessions", "Sessions not on your list", sessions(d)),

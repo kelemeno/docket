@@ -143,27 +143,79 @@ class Notes(unittest.TestCase):
         self.assertIn("you: ask Sam", ask.call_args[0][0])
         self.assertFalse(ask.call_args.kwargs.get("act"))  # the refresh never acts
 
-    def test_a_note_is_acted_on_unless_settings_say_act_false(self):
-        class Now:  # the page answers in a thread; here at once
-            def __init__(self, target, daemon): self.target = target
-            def start(self): self.target()
-        for settings, act in (({}, True), ({"act": False}, False)):
-            with mock.patch.object(app, "_ask", return_value={"answer": "Sent."}) as ask, \
+    def test_a_note_only_reads_and_drafts_what_to_send(self):
+        for settings, click in (({}, True), ({"act": False}, False)):
+            with mock.patch.object(app, "_ask", return_value={"answer": "Drafted."}) as ask, \
                  mock.patch.object(app.threading, "Thread", Now), mock.patch.object(store, "settings", return_value=settings):
                 app.Page().reply(self.t["id"], "text Sam that it's merged")
-            self.assertEqual(ask.call_args.kwargs["act"], act)
-            self.assertEqual("as me: what the" in ask.call_args[0][0], act)
-            self.assertEqual("You can only read" in ask.call_args[0][0], not act)
+            self.assertIsNone(ask.call_args.kwargs.get("send"))  # never a run that may send
+            self.assertIn("you can't send anything", ask.call_args[0][0])
+            self.assertEqual("sends it with a click" in ask.call_args[0][0], click)
+
+    DRAFT = {"via": "slack", "where": "the thread in #team", "target": "https://x.slack.com/archives/C1/p1730000001000001",
+             "text": "Merged, thanks!\nI'll deploy tomorrow."}
+
+    def test_the_answer_keeps_a_draft_until_you_discard_it(self):
+        tasks.note(self.t["id"], "tell Sam it's merged", NOW)
+        tasks.answer(self.t["id"], {"answer": "Drafted.", "send": self.DRAFT}, DAY, NOW)
+        d = tasks.load()["tasks"][0]["draft"]
+        self.assertEqual((d["via"], d["text"]), ("slack", "Merged, thanks!\nI'll deploy tomorrow."))  # its lines kept
+        tasks.answer(self.t["id"], {"answer": "Found the doc."}, DAY, NOW)  # a later answer without one leaves it
+        self.assertIn("draft", tasks.load()["tasks"][0])
+        tasks.act(self.t["id"], "discard", None, DAY, NOW)
+        self.assertNotIn("draft", tasks.load()["tasks"][0])
+
+    def test_a_draft_needs_a_known_way_a_text_and_a_place_and_https(self):
+        for bad in ({**self.DRAFT, "via": "fax"}, {**self.DRAFT, "text": " "}, {**self.DRAFT, "where": "", "target": ""}, "send it"):
+            self.assertIsNone(tasks._draft(bad))
+        self.assertEqual(tasks._draft({**self.DRAFT, "target": "javascript:alert(1)//x"})["target"], "")
+        self.assertEqual(tasks._draft({**self.DRAFT, "target": "http://evil.example/x"})["target"], "")
+        self.assertEqual(tasks._draft({**self.DRAFT, "target": "U123"})["target"], "U123")
+
+    def send(self, out, settings=None, text="Merged!"):
+        tasks.answer(self.t["id"], {"answer": "Drafted.", "send": self.DRAFT}, DAY, NOW)
+        with mock.patch.object(app, "_ask", return_value=out) as ask, mock.patch.object(app.threading, "Thread", Now), \
+             mock.patch.object(store, "settings", return_value=settings or {}):
+            app.Page().send(self.t["id"], text)
+        return ask, tasks.load()["tasks"][0]
+
+    def test_send_sends_the_text_you_left_through_a_run_that_only_sends(self):
+        ask, t = self.send({"sent": True, "link": "https://x.slack.com/archives/C1/p1730000002000002", "answer": "Sent in #team."},
+                           text="Merged, deploying now.")
+        self.assertEqual(ask.call_args.kwargs["send"], "slack")
+        self.assertIn("Merged, deploying now.", ask.call_args[0][0])
+        self.assertNotIn("draft", t)
+        self.assertNotIn("asked", t)
+        self.assertNotIn("sending", t)
+        self.assertEqual(t["status"], "waiting")
+        self.assertIn("https://x.slack.com/archives/C1/p1730000002000002", [s["link"] for s in t["sources"]])
+        self.assertEqual(t["notes"][-1]["text"], "Sent in #team.")
+
+    def test_a_send_that_fails_keeps_the_draft(self):
+        _, t = self.send({"sent": False, "answer": "No such channel."})
+        self.assertEqual(t["draft"]["text"], "Merged!")
+        self.assertEqual(t["status"], "open")
+        self.assertEqual(t["notes"][-1]["text"], "No such channel.")
+
+    def test_no_send_with_act_false_or_without_a_draft(self):
+        tasks.answer(self.t["id"], {"answer": "Drafted.", "send": self.DRAFT}, DAY, NOW)
+        with mock.patch.object(store, "settings", return_value={"act": False}), self.assertRaises(ValueError):
+            app.Page().send(self.t["id"], "x")
+        tasks.act(self.t["id"], "discard", None, DAY, NOW)
+        with self.assertRaises(ValueError):
+            app.Page().send(self.t["id"], "x")
 
 
     def test_a_note_is_told_how_to_read_github(self):
-        class Now:
-            def __init__(self, target, daemon): self.target = target
-            def start(self): self.target()
         with mock.patch.object(app, "_ask", return_value={"answer": "Found it."}) as ask, mock.patch.object(app, "_which", return_value="/bin/gh"), \
              mock.patch.object(app.threading, "Thread", Now):
             app.Page().reply(self.t["id"], "check whether Kalman has a PR for this")
         self.assertIn("one plain command at a time, no pipes", ask.call_args[0][0])
+
+
+class Now:  # the page answers in a thread; here at once
+    def __init__(self, target, daemon): self.target = target
+    def start(self): self.target()
 
 
 class Sources(unittest.TestCase):
@@ -291,35 +343,42 @@ class Tools(unittest.TestCase):
               "mcp__x__mark_read", "mcp__x__whoami"]
         self.assertEqual([t for t in ok + no if app.reads_only(t)], ok)
 
-    def ran(self, act):
+    def ran(self, send=None):
         seen = {}
 
         def run(cmd, **kw):
             seen.update(allow=cmd[cmd.index("--allowedTools") + 1].split(","), deny=cmd[cmd.index("--disallowedTools") + 1].split(","))
             return mock.Mock(stdout=json.dumps({"result": "{}"}), stderr="", returncode=0)
         s = {"tools": ["mcp__x__slack_read_channel"], "refused": ["mcp__x__slack_send_message", "mcp__x__save_comment",
-                                                                   "mcp__x__notion-delete-pages", "mcp__x__share_file"]}
+                                                                   "mcp__x__notion-delete-pages", "mcp__x__share_file",
+                                                                   "mcp__x__slack_send_message_draft", "mcp__claude_ai_Gmail__send_message"]}
         with mock.patch.object(store, "settings", return_value=s), mock.patch.object(app, "_which", return_value="/bin/x"), \
              mock.patch("subprocess.run", run):
-            app._ask("hi", act=act)
+            app._ask("hi", send=send)
         return seen
 
     def test_gh_lookups_are_allowed_even_with_a_setup_from_before_them(self):
-        allow = self.ran(False)["allow"]
+        allow = self.ran()["allow"]
         for t in ("Bash(gh search repos:*)", "Bash(gh repo view:*)", "Bash(gh pr list:*)"):
             self.assertEqual(allow.count(t), 1)
 
-    def test_a_refresh_only_reads_and_a_note_may_send_but_never_delete_or_share(self):
-        read = self.ran(False)
-        self.assertNotIn("mcp__x__slack_send_message", read["allow"])
-        self.assertIn("mcp__x__slack_send_message", read["deny"])
+    def test_reading_runs_never_send(self):
+        read = self.ran()
+        for t in ("mcp__x__slack_send_message", "mcp__claude_ai_Gmail__send_message"):
+            self.assertNotIn(t, read["allow"])
+            self.assertIn(t, read["deny"])
         self.assertNotIn("Bash(gh pr comment:*)", read["allow"])
-        note = self.ran(True)
-        for t in ("mcp__x__slack_send_message", "mcp__x__save_comment", "Bash(gh pr comment:*)", "mcp__x__slack_read_channel"):
-            self.assertIn(t, note["allow"])
-        for t in ("mcp__x__notion-delete-pages", "mcp__x__share_file", "Edit", "WebFetch"):
-            self.assertIn(t, note["deny"])
-            self.assertNotIn(t, note["allow"])
+
+    def test_a_send_may_only_send_that_kind_and_read_nothing(self):
+        slack = self.ran("slack")
+        self.assertEqual(slack["allow"], ["ToolSearch", "mcp__x__slack_send_message"])
+        for t in ("mcp__x__slack_read_channel", "Bash(gh pr view:*)", "mcp__x__slack_send_message_draft",
+                  "mcp__claude_ai_Gmail__send_message", "mcp__x__share_file", "Edit", "WebFetch"):
+            self.assertIn(t, slack["deny"])
+        self.assertEqual(self.ran("email")["allow"], ["ToolSearch", "mcp__claude_ai_Gmail__send_message"])
+        self.assertEqual(self.ran("github")["allow"], ["ToolSearch", "Bash(gh pr comment:*)", "Bash(gh issue comment:*)"])
+        with self.assertRaises(RuntimeError):  # nothing here sends that way
+            self.ran("notion")
 
 
 class Prs(unittest.TestCase):

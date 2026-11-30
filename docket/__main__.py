@@ -19,7 +19,7 @@ def main(argv=None):
         allowed, refused = app.setup(a.name)
         print(f"Allowed (read-only): {len(allowed)}\n  " + "\n  ".join(allowed))
         notes, never = [t for t in refused if app.acts(t)], [t for t in refused if not app.acts(t)]
-        print(f"Only for your notes (unless \"act\": false): {len(notes)}\n  " + "\n  ".join(notes))
+        print(f"Only to send a draft you clicked Send on (unless \"act\": false), if they send: {len(notes)}\n  " + "\n  ".join(notes))
         print(f"Never: {len(never)}\n  " + "\n  ".join(never))
         print(f"Kept in {store.SETTINGS}. Check the allowed list; edit the file to change it.")
     elif a.command == "run":

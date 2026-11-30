@@ -13,6 +13,10 @@
 //     assistant: "Claude"                 what the reply box and notes call the one answering
 //     reply(task, text): data             optional: a note to Claude about the task; task.notes [{at, by
 //                         you|claude, text}] show on the card, task.asked while the answer is coming
+//     send(task, text): data              optional: sends the task's draft (task.draft {via, where, target,
+//                         text}: what an answer to a note wrote to send), as edited in its box; without it,
+//                         or with data.send false, the draft is only shown, to send yourself. Discard is
+//                         act(task, "discard")
 //     actions: ["done", "snooze", "waiting", "drop", "open", "star"]   the buttons this source has; and
 //                         "work" / "triage" for a page with those two views (act gets them as they are)
 //     can(task, action): bool         optional: a button this task doesn't get
@@ -131,8 +135,18 @@
     }
     function notes(t) {
       const list = (t.notes || []).slice(-4).map((n) => `<div class="note ${n.by === "you" ? "you" : "claude"}"><span class="by">${n.by === "you" ? "You" : esc(ai)}</span> ${esc(n.text)}</div>`);
-      if (t.asked) list.push(`<div class="note claude waiting"><span class="by">${esc(ai)}</span> is looking into it…</div>`);
-      return list.length ? `<div class="notes">${list.join("")}</div>` : "";
+      if (t.asked) list.push(`<div class="note claude waiting"><span class="by">${esc(ai)}</span> ${t.sending ? "is sending it…" : "is looking into it…"}</div>`);
+      return (list.length ? `<div class="notes">${list.join("")}</div>` : "") + draftBox(t);
+    }
+    // What an answer to your note wrote to send: nothing goes until you click Send (and you can change it first).
+    const VIA = { slack: "Slack message", email: "email", github: "GitHub comment", linear: "Linear comment", notion: "Notion comment" };
+    function draftBox(t) {
+      const d = t.draft; if (!d) return "";
+      const can = src.send && data.send !== false, at = /^https:\/\//.test(d.target || "") ? ` <a href="${esc(d.target)}" target="_blank" rel="noopener">↗</a>` : "";
+      return `<div class="draft" data-draft="${esc(t.id)}"><p class="meta">${esc(VIA[d.via] || d.via)} to ${esc(d.where || d.target)}${at}
+          · ${can ? "nothing is sent until you click Send" : "copy it and send it yourself"}</p>
+        <textarea rows="${Math.min(8, String(d.text).split("\n").length + 1)}" aria-label="The message to send">${esc(d.text)}</textarea>
+        <div class="draftbtns">${can ? `<button data-draft-send class="primary"${t.asked ? " disabled" : ""}>Send</button>` : ""}<button data-draft-discard${t.sending ? " disabled" : ""}>Discard</button></div></div>`;
     }
     // A part is rebuilt only when what it shows changed: the page reloads its data every few seconds
     // while a refresh runs, and rebuilding the Now card each time ate clicks on Send (the button was
@@ -151,6 +165,9 @@
       // a reload mustn't eat a reply you're typing
       const box = part("now").querySelector(".reply input"), draft = box && box.dataset.id === (t && t.id) ? box.value : "",
             typing = box && document.activeElement === box;
+      const msg = part("now").querySelector(".draft textarea"),  // nor a change you're making to a draft
+            edited = msg && msg.closest(".draft").dataset.draft === (t && t.id) && msg.value !== msg.defaultValue ? msg.value : null,
+            editing = msg && document.activeElement === msg;
       if (!t) { sel = null; put(part("now"), `<h2>Now</h2>${src.empty(data)}`); return; }
       sel = t.id;
       const btn = (a) => !can(t, a) || a === "open" && !(t.sources || []).some((s) => s.link) ? ""
@@ -173,6 +190,9 @@
       const input = part("now").querySelector(".reply input");
       if (input && draft) input.value = draft;
       if (input && typing) input.focus();
+      const ta = part("now").querySelector(".draft textarea");
+      if (ta && edited !== null) ta.value = edited;
+      if (ta && editing) ta.focus();
     }
     function rows(list, opts = {}) {
       if (!list.length) return `<p class="empty">${opts.empty || "Nothing."}</p>`;
@@ -277,7 +297,16 @@
       if (b.dataset.a) nowAction(b.dataset.a);
       if (b.dataset.snooze && current()) act(current(), "snooze", snoozeDay(b.dataset.snooze), Q && b.dataset.snooze[0] === "m" ? remindLabel(b.dataset.snooze) : "Snoozed");
       if (b.dataset.act && current()) act(current(), b.dataset.act, b.dataset.value, null, true);
+      if (b.dataset.draftDiscard !== undefined && current()) act(current(), "discard", null, null, true);
+      if (b.dataset.draftSend !== undefined && current()) sendDraft(current(), b);
     });
+    async function sendDraft(t, b) {
+      const text = b.closest(".draft").querySelector("textarea").value.trim();
+      if (!text) return toast("The message is empty.");
+      b.disabled = true;
+      try { data = await src.send(t, text); } catch (err) { b.disabled = false; return toast(err.message || "That didn't work."); }
+      render();
+    }
     part("now").addEventListener("submit", async (e) => {
       e.preventDefault();
       const input = e.target.querySelector("input"), text = input.value.trim(), t = current(); if (!text || !t) return;
@@ -285,7 +314,7 @@
       try { data = await src.reply(t, text); } catch (err) { input.disabled = false; return toast(err.message || "That didn't work."); }
       input.value = ""; input.blur(); render();
     });
-    part("now").addEventListener("keydown", (e) => { if (e.key === "Escape" && e.target.tagName === "INPUT") e.target.blur(); });
+    part("now").addEventListener("keydown", (e) => { if (e.key === "Escape" && /INPUT|TEXTAREA/.test(e.target.tagName)) e.target.blur(); });
     part("now").addEventListener("change", (e) => { if (e.target.type === "date" && e.target.value && current()) act(current(), "snooze", e.target.value, "Snoozed"); });
     el.querySelector("main").addEventListener("click", (e) => {
       const r = e.target.closest(".row"); if (!r || e.target.closest("a") || dragged) return;

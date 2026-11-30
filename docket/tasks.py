@@ -367,6 +367,10 @@ def act(task_id, action, value, today, now):
                 raise ValueError("bad estimate")
             t["est"] = int(value)
             mine.add("est")
+        elif action == "discard":  # the draft a note's answer made: you won't send it
+            t.pop("draft", None)
+            save(reg)
+            return reg
         elif action in ("priority", "kind"):
             if value not in (PRIORITY if action == "priority" else KIND):
                 raise ValueError(f"bad {action}")
@@ -413,8 +417,81 @@ def answer(task_id, out, today, now):
         reply = _text(out.get("answer"), 600) if isinstance(out, dict) else ""
         t["notes"] = (t.get("notes") or [])[-(KEEP_NOTES - 1):] + [{"at": now, "by": "claude", "text": reply or "Done."}]
         t.pop("asked", None)
+        d = _draft(out.get("send")) if isinstance(out, dict) else None
+        if d:
+            t["draft"] = {**d, "at": now}
         if isinstance(out, dict) and out.get("new"):
             merge(reg, {"new": out["new"]}, today, now)
+        save(reg)
+        return reg
+
+
+VIA = ("slack", "email", "github", "linear", "notion")
+DRAFT_MAX = 4000
+
+
+def _message(text):
+    """A message's text as it goes: its lines kept, control characters out, at most DRAFT_MAX long."""
+    text = re.sub(r"[^\S\n]+\n", "\n", re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", str(text or "").replace("\r\n", "\n")))
+    return text.strip()[:DRAFT_MAX]
+
+
+def _draft(d):
+    """What a note's answer drafted to send ("send"), checked: {via, where, target, text}; None without a
+    known way, a text, or a place. A target with a scheme (a link) must be https."""
+    if not isinstance(d, dict) or d.get("via") not in VIA:
+        return None
+    target, text, where = _text(d.get("target"), 400, words=False), _message(d.get("text")), _text(d.get("where"), 160)
+    if re.match(r"^[a-z][\w+.-]*:", target, re.I) and not target.startswith("https://"):
+        target = ""
+    if not text or not (target or where):
+        return None
+    return {"via": d["via"], "where": where, "target": target, "text": text}
+
+
+def sending(task_id, text, now):
+    """You clicked Send on a task's draft: the draft as it goes (its text as you left it), and the task
+    says it's being sent. Raises KeyError / ValueError on a bad id, no draft, or an empty text."""
+    text = _message(text)
+    if not text:
+        raise ValueError("the message is empty")
+    with LOCK:
+        reg = load()
+        t = next((t for t in reg["tasks"] if t["id"] == task_id), None)
+        if not t:
+            raise KeyError(task_id)
+        if not t.get("draft"):
+            raise ValueError("there's nothing to send on this task")
+        if t.get("asked"):
+            raise ValueError("wait for the answer you're waiting on first")
+        t["draft"] = {**t["draft"], "text": text}
+        t["asked"], t["sending"], t["updated"] = now, now, now
+        save(reg)
+        return dict(t["draft"])
+
+
+def sent(task_id, out, draft, now):
+    """How a send went: sent, the draft goes, its link joins the task's, and the task waits on whoever it
+    went to; not sent, the draft stays for another try. Either way a line under the notes says so."""
+    ok = isinstance(out, dict) and out.get("sent") is True
+    with LOCK:
+        reg = load()
+        t = next((t for t in reg["tasks"] if t["id"] == task_id), None)
+        if not t:
+            return reg
+        said = _text(out.get("answer"), 600) if isinstance(out, dict) else ""
+        said = said or (f"Sent to {draft['where'] or draft['target']}." if ok else "Couldn't send it.")
+        t["notes"] = (t.get("notes") or [])[-(KEEP_NOTES - 1):] + [{"at": now, "by": "claude", "text": said}]
+        t.pop("asked", None)
+        t.pop("sending", None)
+        if ok:
+            t.pop("draft", None)
+            link = str(out.get("link") or "")
+            if link.startswith("https://"):
+                t["sources"] = _merge(t.get("sources") or [], _sources([{"label": f"sent: {draft['where'] or draft['via']}", "link": link}]))[:6]
+            if t["status"] == "open":
+                t["status"] = "waiting"
+        t["updated"] = now
         save(reg)
         return reg
 

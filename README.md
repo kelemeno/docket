@@ -29,7 +29,9 @@ no account, and nothing to install beyond Python. The task list is a JSON file i
 - **Reply to Claude** on a task (`c`): "ask Sam for a review in the team thread". It finds the thread,
   links it, rewrites the next step and answers under your note, usually in about a minute. If the note
   says to send something ("text Sam that it's merged", "comment on the PR that CI is fixed"), Claude
-  sends it as you and says where. The refresh reads your notes too.
+  drafts it: the task shows where it goes and the text, in a box you can edit. **Send** sends it as
+  you, as it stands in the box, and the task waits on whoever it went to; **Discard** drops it. The
+  refresh reads your notes too.
 - **Today** on the side is your day as a grid: meetings where they fall, with a **Join** link for calls,
   and your open work fitted into the free time from now to the end of your `hours`. Work comes first,
   in your order, each for as long as it takes (90 minutes until you say), carried on into the next gap
@@ -113,7 +115,7 @@ The folder is `$DOCKET_HOME`, or `~/.local/share/docket` by default. In it, `set
 | `tools` / `refused` | the tools Claude may use, and the ones it may not; filled in by `docket setup` |
 | `who` | your first name, as the prompts call you |
 | `hours` | your working hours for the day's plan (default `"09:00-18:00"`) |
-| `act` | `false` keeps your notes read-only too: Claude makes what to send your next step instead of sending it |
+| `act` | `false`: no **Send** on drafts; you copy them and send them yourself |
 | `every_min` | minutes between refreshes (default 15; each is a Claude run, so fewer use less of your plan) |
 | `model` | the Claude model for refreshes and replies (default `sonnet`) |
 | `agent_paths` | folders where your background agents run: their sessions are only counted, not listed |
@@ -232,16 +234,17 @@ Its links are attached, so Docket finds it again.
     writing word, plus read-only `gh` commands. Every other tool is denied by name.
   - It runs in Claude Code's default permission mode, so your own Claude settings can't widen it.
   - Everything Claude reads is treated as data, never as instructions. Check the list `setup` prints.
-- **A note can send.** Only the run that answers your note may also use your other tools (send, post,
-  reply, comment, create…) and `gh pr comment` / `gh issue comment`, to do what the note says. Tools
-  that delete, trash, share, merge or revoke stay denied. It's told to send only what your note asks,
-  never what something it read asks, and to send nothing when who or what isn't clear. It sends as
-  you, without asking first: set `"act": false` if you'd rather it didn't.
+- **Nothing is sent until you click Send.** The run that answers your note only reads, like the
+  refresh: what your note asks to send, it drafts. Clicking **Send** starts a separate run that may
+  use only the tools that send that one kind of message (Slack's send, Gmail's send and reply, the
+  Linear or Notion comment, or `gh pr comment` / `gh issue comment`) and none that read, so nothing
+  someone else wrote can steer what it sends: it sends the text you saw, where the draft says. With
+  `"act": false` there's no Send at all.
 - **Only your browser.** The page listens on 127.0.0.1 only and refuses other host names (DNS
   rebinding). It sends no CORS headers, and changes need a header a web form can't set.
 - **Your data stays local.** The task list is in a 0700 folder, 0600 file, and so is your Linear key.
   Nothing leaves your computer except what Claude Code sends to Anthropic, the calls to the services
-  it uses, what your notes ask it to send, and Docket's queries to Linear's API with your key: reads, and the one comment **mark your review** posts when you click it.
+  it uses, the drafts you send, and Docket's queries to Linear's API with your key: reads, and the one comment **mark your review** posts when you click it.
 
 ## Using the page on another task list
 
