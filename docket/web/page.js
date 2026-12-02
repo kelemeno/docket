@@ -394,7 +394,8 @@ window.docketPage = function (el, opts = {}) {
   const box = (v) => el.querySelector(`[data-view-el="${v}"]`);
   let loading = null;  // the two views load the same state: one fetch for both
   const load = () => loading || (loading = fetch("/state").then((r) => r.json()).then((d) => { fresh(d.code); return team(d); }).finally(() => setTimeout(() => { loading = null; }, 300)));
-  const team = (d) => { TEAM = new Set((d.tasks || []).filter((t) => teamRank(d, t) !== null).map((t) => t.id)); return d; };
+  // your agent's task for an issue lives on the issue's card (agentsOn), so it's never a team row of its own
+  const team = (d) => { TEAM = new Set((d.tasks || []).filter((t) => !(t.aag && t.issue) && teamRank(d, t) !== null).map((t) => t.id)); return d; };
   // Docket's page code: when an update changes it, the page reloads itself, unless you're typing or dragging
   let code = null;
   function fresh(c) {
