@@ -143,7 +143,9 @@ status with "review" or "now" in its name is shown bold.
 
 Your tasks about a PR in it (a review, your agent's PR, a link to it, or the Linear issue itself) are **team
 work**: purple, with their place (**team #3 · Code review**), and in Work whether or not you placed them.
-Among themselves they keep the team's order; your other tasks go anywhere between them. A drag that would put
+A task you typed yourself is one only when it's about that one PR (all its links go to it, or it's titled
+Review… or Approve…): a PR among its other links, one the answer to a note added too, leaves it where you
+put it. Among themselves they keep the team's order; your other tasks go anywhere between them. A drag that would put
 one past another is shown as the team has it. **↑ ↓** on one (in Work, or on the PR in Reviewing) moves its
 issue a place within its status in Linear, for everyone: each Docket has it at its next read. Moving one past
 the end of its status would change its status: do that in Linear. An issue on hold keeps its place label but
