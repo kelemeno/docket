@@ -160,8 +160,8 @@ from two places that make one list:
   computer, found by itself, or `"ssh HOST"` where aag runs on a server. Over SSH it never asks for a
   password (BatchMode), and nothing has to listen on the server. Use `"ssh HOST /path/to/aag"` when
   `aag` isn't on the PATH an SSH command gets there, and `"off"` for no feed. When aag runs in
-  auto-agents' VM on this Mac (Lima, `vm/aag-vm`), use `"vm"`: Docket runs `aag-vm aag status --json`,
-  with the script on the PATH or in `~/programming/auto-agents/vm` (or `"vm /path/to/aag-vm"`).
+  a Lima VM on this Mac (named aag, with aag as its own user aag), use `"vm"`: Docket runs
+  `limactl shell aag -- sudo -u aag -i bash -lc 'aag status --json'` (`"vm NAME"` for another VM's name).
 
 How the feed's tasks show:
 

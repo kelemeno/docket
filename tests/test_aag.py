@@ -236,15 +236,11 @@ class Reading(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             aag.command("vps")
 
-    def test_in_auto_agents_vm_through_its_script(self):
-        script = os.path.join(tempfile.mkdtemp(), "aag-vm")
-        with open(script, "w") as f:
-            f.write("#!/bin/sh\n")
-        os.chmod(script, 0o755)
-        self.assertEqual(aag.command(f"vm {script}"), [script, "aag", "status", "--json"])
-        with mock.patch.object(app, "_which", return_value=script):
-            self.assertEqual(aag.command("vm")[0], script)
-        with mock.patch.object(app, "_which", return_value=None), mock.patch.object(aag, "VM_SCRIPT", "/nowhere/aag-vm"):
+    def test_in_auto_agents_lima_vm_as_its_own_user(self):
+        with mock.patch.object(app, "_which", return_value="/opt/limactl"):
+            self.assertEqual(aag.command("vm"), ["/opt/limactl", "shell", "aag", "--", "sudo", "-u", "aag", "-i", "bash", "-lc", "aag status --json"])
+            self.assertEqual(aag.command("vm other")[2], "other")
+        with mock.patch.object(app, "_which", return_value=None):
             with self.assertRaises(RuntimeError):
                 aag.command("vm")
 
