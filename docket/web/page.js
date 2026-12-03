@@ -252,7 +252,8 @@ window.docketPage = function (el, opts = {}) {
     const row = (t, tone) => {
       const p = t.pr;
       const facts = p ? [ln(p.url, esc(p.key.split("/")[1])), CI[p.ci], p.draft && "draft", p.conflicts && "conflicts",
-                         p.review === "APPROVED" && "approved", p.unresolved && `${p.unresolved} unresolved`].filter(Boolean).join(" ") : "";
+                         p.review === "APPROVED" && "approved", p.unresolved && `${p.unresolved} unresolved`,
+                         t.role === "author" && p.state === "OPEN" && /\bunsigned\b/.test(t.line || "") && `<span class="st bad">sign: <code>aag sign ${esc(p.key.split("#")[1])}</code></span>`].filter(Boolean).join(" ") : "";
       // a working agent's next move is what it does now (t.now), with how long its run has gone on
       const since = t.now && Math.round((Date.now() - Date.parse(t.now.since)) / 60e3);
       const sub = [`<span class="st ${tone}">${esc(t.next)}</span>`, t.now && `run ${since < 60 ? since + " min" : Math.round(since / 60) + " h"}`, facts,
@@ -273,7 +274,8 @@ window.docketPage = function (el, opts = {}) {
   // is remembered in this browser.
   const work = (t) => !!(t.linear || (t.issue && !t.aag) || (t.aag && !t.issue) || (t.kind === "deep" && !t.issue) || TEAM.has(t.id));
   // who is on a piece of work: your agent's run (aag's feed) and the Claude sessions the refresh tied to it
-  const feedOf = (d, t) => t.aag && (((d.aag || {}).feed || {}).tasks || []).find((x) => "aag-" + x.id === t.id);
+  // by aag's own id: a task the refresh made before aag listed it keeps its id when it takes the agent's task over
+  const feedOf = (d, t) => t.aag && (((d.aag || {}).feed || {}).tasks || []).find((x) => String(x.id) === String(t.aag.id || "") || "aag-" + x.id === t.id);
   const sessionsOf = (d, t) => (t.sessions || []).map((n) => (d.sessions || []).find((s) => s.title === n && !s.agent)).filter(Boolean);
   const mins = (since) => { const m = Math.round((Date.now() - Date.parse(since)) / 60e3); return m < 60 ? m + " min" : Math.round(m / 60) + " h"; };
   // whom your agent waits on, by name where aag has it. aag's "humans" isn't you: when it's your
@@ -289,10 +291,17 @@ window.docketPage = function (el, opts = {}) {
   function whoIsOn(d, t) {
     const f = feedOf(d, t), out = [];
     if (f && f.now) out.push(`<span class="st go">agent working · ${mins(f.now.since)}</span>`);
-    else if (f && f.column === "needs_you") out.push(`<span class="st bad">agent: your move</span>`);
+    else if (f && f.column === "needs_you") {
+      // what the move is: aag's ask of you ("your approval on GitHub (the agents agree)", "your review")
+      const ask = (f.waiting && f.waiting.who === "owner" && f.waiting.what) || f.next || "";
+      out.push(`<span class="st bad">your move${ask ? ": " + esc(ask.replace(/^your /i, "")) : ""}</span>`);
+    }
     else if (f && f.waiting) out.push(`<span class="st wait">agent waiting on ${esc(waitingOn(f))}</span>`);
     else if (f && f.column === "waiting") out.push(`<span class="st wait">agent waiting</span>`);
     else if (t.aag) out.push(`<span class="st">your agent</span>`);
+    // your agent's own PR, not signed yet: only you can sign it (its commits are yours)
+    if (f && f.role === "author" && f.pr && f.pr.state === "OPEN" && /\bunsigned\b/.test(f.line || ""))
+      out.push(`<span class="st bad" title="Your agent's commits are signed by you: aag sign ${esc(f.pr.key.split("#")[1])}">sign #${esc(f.pr.key.split("#")[1])}</span>`);
     const ses = sessionsOf(d, t), running = ses.filter((x) => x.state === "running").length;
     if (ses.length) out.push(`⌁ ${ses.length} session${ses.length > 1 ? "s" : ""}${running ? ` (${running} running)` : ""}`);
     return out;
@@ -369,8 +378,10 @@ window.docketPage = function (el, opts = {}) {
       const issue = on ? `${esc(on.key || t.issue)} <span class="lstate">${esc(on.state || "")}</span>${on.role === "reviewer" ? " · your review" : ""}` : t.issue && esc(t.issue);
       // who's on it first, so a long line never cuts it off: your agent's run on this issue (working,
       // your move, waiting), with what it does now as the tooltip
-      const agents = helpers.map((x) => { const w = whoIsOn(d, x)[0]; return w && `<span title="${esc(x.next)}">${w}</span>`; });
-      return [...agents, ...whoIsOn(d, t), issue || notOnLinear(d, t, true), prLinks(d, t),
+      const agents = helpers.flatMap((x) => whoIsOn(d, x).filter((w) => w.startsWith("<span")).map((w) => `<span title="${esc(x.next)}">${w}</span>`));
+      // not yours on Linear, but in the team's queue: its issue there, not "not on Linear"
+      const q = !issue && teamOf(d, t), queued = q && q.key && `${q.issue ? `<a href="${esc(q.issue)}" target="_blank" rel="noopener">${esc(q.key)}</a>` : esc(q.key)} <span class="lstate">${esc(q.status || "")}</span>`;
+      return [...agents, ...whoIsOn(d, t), issue || queued || notOnLinear(d, t, true), prLinks(d, t),
               `<span class="${t.est ? "" : "meta"}">${dur(est(t))}</span>`].filter(Boolean).join(" · ");
     }
     const pick = `<div class="estpick"><span class="meta">Takes</span>${EST.map((m) => `<button data-act="est" data-value="${m}"${t.est === m ? ' class="on"' : ""}>${dur(m)}</button>`).join("")}${t.est ? "" : `<span class="meta">(${dur(est(t))} until you say)</span>`}</div>`;
