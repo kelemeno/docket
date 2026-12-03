@@ -424,7 +424,7 @@ class Prs(unittest.TestCase):
         node = lambda key, state, sort, *prs: {"id": "id-" + key, "identifier": key, "url": f"https://linear.app/x/issue/{key}",
                                                "sortOrder": sort, "state": state, "attachments": {"nodes": [{"url": u} for u in prs]}}
         review, hold = st("Code review", 2), st("On hold", 3)
-        page = lambda nodes, more=False: {"customView": {"name": "review queue", "viewPreferencesValues": {"issueGrouping": "workflowState"},
+        page = lambda nodes, more=False, layout="board": {"customView": {"name": "review queue", "viewPreferencesValues": {"issueGrouping": "workflowState", "layout": layout},
                                                          "issues": {"pageInfo": {"hasNextPage": more, "endCursor": "c"}, "nodes": nodes}}}
         q = "https://linear.app/x/view/review-queue-0123456789ab"
         from docket import linear
@@ -440,6 +440,10 @@ class Prs(unittest.TestCase):
         self.assertEqual([p["url"] for p in out], [url(1), url(3), url(5)])
         self.assertEqual(out[1]["queue"], {"name": "review queue", "url": q, "rank": 2, "of": 3, "status": "Code review", "key": "A-3",
                                            "issue": "https://linear.app/x/issue/A-3"})
+        # a list shows its statuses closest to done first: the reverse of a board's columns
+        with mock.patch.object(linear, "key", return_value="k"), mock.patch.object(linear, "_post", side_effect=[
+                page([node("A-9", hold, -50, url(9)), node("A-3", review, 20, url(3)), node("A-1", review, 10, url(1))], layout="list")]):
+            self.assertEqual([x["key"] for x in app._read_queue(q)["items"]], ["A-9", "A-1", "A-3"])
         for bad in ("https://github.com/orgs/Org/projects/4", "https://linear.app/x/issue/A-1"):
             with self.assertRaises(RuntimeError), mock.patch.object(linear, "key", return_value="k"):
                 app._read_queue(bad)

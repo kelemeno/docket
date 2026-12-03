@@ -406,15 +406,16 @@ def _pr(n, state):
 
 
 # A shared order for PRs: a Linear view named in settings "queues" (its URL), as the team keeps it there: one
-# issue per PR (the PR attached to it), grouped by status (Code review, In Progress, On hold…) and in the order
-# dragged by hand within each, which Linear keeps for everyone. A PR in it shows its place and status, and the
+# issue per PR (the PR attached to it), grouped by status (Code review, In Progress, On hold…) in the order the
+# view shows them, and in the order dragged by hand within each, which Linear keeps for everyone. A PR in it shows its place and status, and the
 # PRs you review sort by it.
 VIEW_URL = re.compile(r"^https://linear\.app/[^/]+/view/([\w-]+)")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-VIEW = ("query($id:String!,$after:String){customView(id:$id){name viewPreferencesValues{issueGrouping} "
+VIEW = ("query($id:String!,$after:String){customView(id:$id){name viewPreferencesValues{issueGrouping layout} "
         "issues(first:100,after:$after,filter:{state:{type:{nin:[\"completed\",\"canceled\"]}}}){pageInfo{hasNextPage endCursor} "
         "nodes{id identifier url sortOrder state{id name type position} attachments{nodes{url}}}}}}")
-STATE_TYPES = ["triage", "backlog", "unstarted", "started", "completed", "canceled"]  # Linear's column order
+STATE_TYPES = ["triage", "backlog", "unstarted", "started", "completed", "canceled"]  # Linear's workflow order
+# A board shows the statuses in workflow order (its columns); a list shows them closest to done first (Linear's docs)
 
 
 def _view_id(url):
@@ -431,7 +432,7 @@ def _read_queue(url):
     """A view's open issues in its order: {"name", "url", "items": [{"id", "key", "url", "status", "group", "sort",
     "prs": [pr_key…]}]}. Up to 500 issues; Linear's own key (settings "linear_key")."""
     from . import linear
-    k, after, nodes, name, grouped = linear.key(), None, [], url, True
+    k, after, nodes, name, grouped, board = linear.key(), None, [], url, True, False
     if not k:
         raise RuntimeError("the shared order is a Linear view: put a Linear API key in settings.json (\"linear_key\")")
     for _ in range(5):
@@ -439,7 +440,8 @@ def _read_queue(url):
         if not v:
             raise RuntimeError(f"can't read {url}")
         name = v.get("name") or name
-        grouped = ((v.get("viewPreferencesValues") or {}).get("issueGrouping") or "workflowState") == "workflowState"
+        prefs = v.get("viewPreferencesValues") or {}
+        grouped, board = (prefs.get("issueGrouping") or "workflowState") == "workflowState", prefs.get("layout") == "board"
         nodes += v["issues"]["nodes"]
         if not v["issues"]["pageInfo"]["hasNextPage"]:
             break
@@ -447,7 +449,8 @@ def _read_queue(url):
     items = []
     for n in nodes:
         st = n.get("state") or {}
-        group = (STATE_TYPES.index(st["type"]) if st.get("type") in STATE_TYPES else 9, st.get("position") or 0, st.get("id")) if grouped else None
+        at = (STATE_TYPES.index(st["type"]) if st.get("type") in STATE_TYPES else 9, st.get("position") or 0)
+        group = ((at if board else (-at[0], -at[1])) + (st.get("id"),)) if grouped else None
         prs = list(dict.fromkeys(k for k in (tasks.pr_key(a.get("url")) for a in (n.get("attachments") or {}).get("nodes") or []) if k))
         items.append({"id": n["id"], "key": n["identifier"], "url": n["url"] if str(n.get("url")).startswith("https://") else "",
                       "status": st.get("name") or "", "group": group, "sort": n.get("sortOrder") or 0, "prs": prs})
