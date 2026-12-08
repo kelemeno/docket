@@ -173,6 +173,11 @@ How the feed's tasks show:
   the **Your agent** card only. A review you asked your agent for stays on your list while it works. It
   comes to your list, as your move, when aag asks for your approval. A finished one is under **Handled
   today**. A task leaves the list when aag stops listing it.
+- A PR the agents work on can have two Slack threads in the agents' channel: the **agents** thread,
+  where they trade review rounds, and the **people** thread, where people are asked to review it (the
+  author's agent's "… asks for your review of …" post) or a person started talking about it. The row
+  links both: **threads people ↗ agents ↗**. aag's feed names one thread; the refresh finds the other
+  (one search of the channel for review requests per run) and says which is which.
 - The **Your agent** card on the side has the rest: who has each move, what each agent is doing now,
   where each PR stands, and the links. When aag can't be read, the card keeps the last read and says
   since when.

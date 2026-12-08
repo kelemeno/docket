@@ -138,8 +138,11 @@ def _fields(a, me):
     """What aag says about one of its tasks, as Docket's fields."""
     pr, column = a.get("pr") or {}, a.get("column")
     done = finished(a)
+    # its PR's threads: the agents' and the people's when aag names them; else its one thread, the
+    # agents' until the refresh finds that it's the people's (_apply keeps what it found)
     sources = [{"label": "DM thread", "link": a.get("dm")}, {"label": pr.get("key"), "link": pr.get("url")},
-               {"label": "agents thread", "link": a.get("thread")}]
+               {"label": "agents thread", "link": a.get("agentsThread") or (None if a.get("peopleThread") else a.get("thread"))},
+               {"label": "people thread", "link": a.get("peopleThread")}]
     return {"title": tasks._text(a.get("title"), 160), "next": tasks._text(a.get("next"), 240),
             "why": tasks._text(re.sub(r" \(\d+[mhd]\)$", "", str(a.get("line") or "")), 240),  # not its age: no news
             "who": tasks._text(a.get("requestedBy"), 80) if a.get("requestedBy") != me else "",
@@ -189,12 +192,14 @@ def _apply(t, a, me, now):
     """aag's word on one of its tasks. Its why is aag's state line until the refresh wrote what the DM
     thread says; the links the refresh added stay."""
     f, move, was = _fields(a, me), f"{a.get('column')}: {a.get('next')}", t.get("aag") or {}
-    ours = f["sources"]
+    named = {thread(s["link"]): s["label"] for s in t.get("sources", []) if s["label"] in tasks.THREADS and thread(s["link"])}
+    ours = [{**s, "label": named.get(thread(s["link"]), s["label"])} if s["label"] in tasks.THREADS else s for s in f["sources"]]
     if t.get("why") and t.get("why") != was.get("why"):
         f.pop("why")  # the refresh wrote it, from the thread
     keys = {_same(s["link"]) for s in ours}
+    threads = {thread(s["link"]) for s in ours if s["label"] in tasks.THREADS} - {None}  # one link per PR thread
     f["sources"] = (ours + [s for s in t.get("sources", []) if s not in was.get("sources", [])
-                            and _same(s["link"]) not in keys])[:6]
+                            and _same(s["link"]) not in keys and thread(s["link"]) not in threads])[:6]
     mine = set(t.get("mine") or [])
     if "status" in mine and was.get("move") != move:
         mine.discard("status")  # your done or drop was about the move before: aag has the say again
@@ -233,6 +238,17 @@ def rules(reg):
                  "agent asks or reports, in a line), not a new task, and don't add tasks for their PRs. "
                  + ("The agent's own feed keeps their status, title and next step: leave those out."
                     if live() else "The agent's own feed can't be read just now: update their status from the thread too."))
+    rooms = sorted({thread(x["link"])[0] for t in ours for x in t["aag"]["sources"] if x["label"] in tasks.THREADS and thread(x["link"])})
+    text += ("\nA PR the agents work on can have two Slack threads, in the agents' channel" + (f" ({', '.join(rooms)})" if rooms else "")
+             + ": the agents thread, where the agents trade review rounds (the PR's status card, messages that end in an "
+             "`aa/v1 …` line), and the people thread, where people are asked about it or talk about it: a post of its own "
+             "\"<Name> asks for your review of <PR>\", or a thread a person started about the PR. A review request posted "
+             "as a reply in the agents thread isn't a thread of its own. Once per run, search that channel for \"asks for "
+             "your review\" in the last 14 days, and for each request that starts a thread of its own, link it to the open "
+             "task about its PR (the agent's, or a review {who} is asked for) as a source labelled exactly \"people thread\" "
+             "(the thread's first message). For a PR with news in this run, also link the agents thread if the task has "
+             "none, labelled exactly \"agents thread\". A linked thread labelled as the wrong one of the two: send it "
+             "again with the right label. Don't add tasks for this.")
     return text.replace("{who}", "\0").replace("{", "{{").replace("}", "}}").replace("\0", "{who}")
 
 

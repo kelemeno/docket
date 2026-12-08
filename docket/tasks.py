@@ -82,6 +82,10 @@ def _sources(items):
     return _merge([], out)
 
 
+# A PR the agents work on can have two Slack threads: the agents' (their rounds) and the people's
+# (a review request to people, or a thread a person started). The refresh names which is which.
+THREADS = ("agents thread", "people thread")
+
 # A Slack message as Slack links it, under any of the workspace's host names: its channel, its
 # message, and the thread it's in.
 SLACK = re.compile(r"^https://[^/]+\.slack\.com/archives/([A-Z0-9]+)/p(\d+)(?:.*[?&]thread_ts=([\d.]+))?")
@@ -97,19 +101,23 @@ def _place(s):
     """Where a link points: a Slack conversation (a DM, or a thread) is one place, whichever of its
     messages is linked; anything else is its link."""
     m = SLACK.match(s["link"] or "")
+    if m and s["label"] in THREADS:  # a PR's thread starts at its first message: two in one channel are two places
+        return f"slack:{m[1]}:{m[3] or m[2][:10] + '.' + m[2][10:]}"
     return f"slack:{m[1]}:{m[3] or ''}" if m else s["link"] or s["label"]
 
 
 def _merge(old, new):
     """Sources one per place: a newer link to a place already there takes the old one's spot (and keeps
-    its label), so a DM that keeps going is one link, to its latest message."""
+    its label, unless the new one says which of a PR's threads it is), so a DM that keeps going is one
+    link, to its latest message."""
     out = list(old)
     for s in new:
         i = next((i for i, o in enumerate(out) if _place(o) == _place(s)), None)
         if i is None:
             out.append(s)
         else:
-            out[i] = {**out[i], "link": s["link"] or out[i]["link"]}
+            out[i] = {**out[i], "link": s["link"] or out[i]["link"],
+                      **({"label": s["label"]} if s["label"] in THREADS else {})}
     return out
 
 

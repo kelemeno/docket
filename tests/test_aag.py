@@ -131,6 +131,28 @@ class Reconcile(unittest.TestCase):
             tasks.merge(reg, {"updates": [{"id": reg["tasks"][0]["id"], **u}]}, DAY, NOW)
         return reg["tasks"][0]
 
+    def test_a_prs_two_threads_the_refresh_names_stay_named_and_one_link_each(self):
+        """aag gives one thread; the refresh finds it's the people's, and links the agents' too. aag's next
+        read keeps both as the refresh named them, one link per thread (not also a reply in it)."""
+        reg, _ = synced(a("1", "waiting"))
+        mine = "https://x.slack.com/archives/C9/p1730000001000001"
+        theirs = "https://x.slack.com/archives/C9/p1730000002000001"
+        self.update(reg, sources=[{"label": "people thread", "link": mine}, {"label": "agents thread", "link": theirs}])
+        aag.sync(reg, feed(a("1", "waiting")), DAY, NOW)
+        aag.sync(reg, feed(a("1", "waiting")), DAY, NOW)
+        t = reg["tasks"][0]
+        self.assertEqual([(s["label"], s["link"]) for s in t["sources"] if s["label"].endswith(" thread") and s["label"] != "DM thread"],
+                         [("people thread", mine), ("agents thread", theirs)])
+        self.update(reg, sources=[{"label": "slack thread in #agents", "link": mine + "?thread_ts=1730000001.000001&cid=C9"}])
+        aag.sync(reg, feed(a("1", "waiting")), DAY, NOW)
+        self.assertEqual([s["label"] for s in reg["tasks"][0]["sources"]].count("people thread"), 1)
+        self.assertEqual(len([s for s in reg["tasks"][0]["sources"] if "C9" in s["link"]]), 2, "a reply in a PR thread is that thread")
+
+    def test_aag_naming_both_threads_links_both(self):
+        _, by = synced(a("1", "waiting", agentsThread="https://x.slack.com/archives/C9/p1730000002000001",
+                         peopleThread="https://x.slack.com/archives/C9/p1730000003000001"))
+        self.assertEqual([s["label"] for s in by["aag-1"]["sources"]], ["DM thread", "o/r#1", "agents thread", "people thread"])
+
     def test_a_merged_pr_closes_its_agents_task_even_while_aag_still_lists_it(self):
         reg, by = synced(a("1", "needs_you", "Answer: see the DM thread"))
         self.assertEqual(tasks.pr_of(by["aag-1"]), "o/r#1")  # aag's PR, not its Slack threads
@@ -193,6 +215,8 @@ class Reconcile(unittest.TestCase):
         self.assertIn(f"aag-7 (DM thread {dm(7)}, o/r#7, agents thread", rule)
         self.assertNotIn("aag-9", rule)
         self.assertIn("leave those out", rule)
+        self.assertIn("agents' channel (C9)", rule)
+        self.assertIn('labelled exactly "people thread"', rule)
         aag._feed.update(error="timed out")
         self.assertIn("can't be read", aag.rules(reg))
         self.assertNotIn("one per thread", aag.rules({"tasks": []}))

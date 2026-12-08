@@ -369,6 +369,15 @@ window.docketPage = function (el, opts = {}) {
     const make = `<a href="${esc(create)}" target="_blank" rel="noopener"${lost ? ` title="${esc(th.pr.author)} isn't on Linear, so it's unassigned"` : ""}>create${by ? ` for ${esc(by.name)}` : lost ? ", unassigned" : ""} ↗</a>`;
     return (issue ? issue + " · " : "") + `<span style="color:var(--warn)">not on Linear</span> ` + make;
   }
+  // the PR's two Slack threads, when it has them: the agents' (their review rounds) and the people's (a
+  // review request, or a thread a person started), from the task and your agent's tasks on the same work
+  function threads(t, helpers) {
+    const by = {};
+    for (const s of [t, ...helpers].flatMap((x) => x.sources || [])) if (/^(agents|people) thread$/.test(s.label) && s.link) by[s.label] ||= s.link;
+    const one = (k) => by[k + " thread"] && `<a href="${esc(by[k + " thread"])}" target="_blank" rel="noopener" title="the ${k} thread on Slack">${k} ↗</a>`;
+    const out = ["people", "agents"].map(one).filter(Boolean);
+    return out.length ? `<span class="meta">threads</span> ${out.join(" ")}` : "";
+  }
   function moreWork(t, d, where) {
     const i = t.linear;
     const helpers = agentsOn(d, t);
@@ -381,7 +390,7 @@ window.docketPage = function (el, opts = {}) {
       const agents = helpers.flatMap((x) => whoIsOn(d, x).filter((w) => w.startsWith("<span")).map((w) => `<span title="${esc(x.next)}">${w}</span>`));
       // not yours on Linear, but in the team's queue: its issue there, not "not on Linear"
       const q = !issue && teamOf(d, t), queued = q && q.key && `${q.issue ? `<a href="${esc(q.issue)}" target="_blank" rel="noopener">${esc(q.key)}</a>` : esc(q.key)} <span class="lstate">${esc(q.status || "")}</span>`;
-      return [...agents, ...whoIsOn(d, t), issue || queued || notOnLinear(d, t, true), prLinks(d, t),
+      return [...agents, ...whoIsOn(d, t), threads(t, helpers), issue || queued || notOnLinear(d, t, true), prLinks(d, t),
               `<span class="${t.est ? "" : "meta"}">${dur(est(t))}</span>`].filter(Boolean).join(" · ");
     }
     const pick = `<div class="estpick"><span class="meta">Takes</span>${EST.map((m) => `<button data-act="est" data-value="${m}"${t.est === m ? ' class="on"' : ""}>${dur(m)}</button>`).join("")}${t.est ? "" : `<span class="meta">(${dur(est(t))} until you say)</span>`}</div>`;
@@ -507,7 +516,7 @@ window.docketPage = function (el, opts = {}) {
     lists: [{ key: "next", title: "Up next", empty: "Nothing else due today.", pick: (l) => l }],
     listed: (t) => work(t),  // new work to place stays here, greyed while it waits, not folded away
     // new work to place: marked, with what Work would show; → Work puts it in its place in your order
-    more: withTeam((t, d, where) => work(t) ? (where === "row" ? `<span class="chip">deep work · → Work</span> ` : "") + moreWork(t, d, where) : ""),
+    more: withTeam((t, d, where) => work(t) ? (where === "row" ? `<span class="chip">deep work · → Work</span> ` : "") + moreWork(t, d, where) : where === "row" ? threads(t, agentsOn(d, t)) : ""),
     add: (text, kind) => both("triage", post("/task", { action: "add", value: text, kind })),
     empty: (d) => d.refreshed ? `<p class="title">Nothing due today.</p><p class="meta">Everything open is waiting on others or planned for later. Real work is under Work.</p>`
       : `<p class="title">No tasks yet.</p><p class="meta">The first refresh reads the last 3 days of whatever your Claude Code is connected to: Slack, email, calendar, GitHub, Linear, Notion. It takes a few minutes.</p>`,
