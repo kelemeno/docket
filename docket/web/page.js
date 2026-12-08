@@ -36,6 +36,16 @@ window.docketPage = function (el, opts = {}) {
   const PARKED = /park|hold/i;  // on hold: keeps its place label, but isn't team work
   const prKey = (u) => { const m = String(u || "").match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/i); return m ? m[1].toLowerCase() + "#" + m[2] : null; };
   const teamCache = new WeakMap();
+  // The links that say what a task is about. A task you typed yourself is about a queued PR only as tasks.pr_of
+  // has it: the one PR it links, when all its links go there or it's titled Review…/Approve…. A PR among its
+  // other links (yours, or one the answer to a note added) is something it mentions: it stays where you put it.
+  const ASKS_REVIEW = /^(review|re-review|approve)/i;
+  function linked(t) {
+    const links = (t.sources || []).map((s) => s.link).filter(Boolean);
+    if (!(t.mine || []).includes("title")) return links;
+    const prs = new Set(links.map(prKey).filter(Boolean));
+    return prs.size === 1 && (links.every(prKey) || ASKS_REVIEW.test(t.title || "")) ? links : [];
+  }
   function teamOf(d, t) {
     let m = teamCache.get(d);
     if (!m) {
@@ -47,7 +57,7 @@ window.docketPage = function (el, opts = {}) {
       teamCache.set(d, m);
     }
     const f = t.aag && (((d.aag || {}).feed || {}).tasks || []).find((x) => "aag-" + x.id === t.id);
-    const urls = [t.review, ...(t.sources || []).map((s) => s.link), f && f.pr && f.pr.url];
+    const urls = [t.review, ...linked(t), f && f.pr && f.pr.url];
     const keys = [...urls.map(prKey), t.linear && t.linear.key && "lin:" + t.linear.key];
     return keys.map((k) => k && m.get(k)).filter(Boolean).sort((a, b) => a.rank - b.rank)[0] || null;
   }
