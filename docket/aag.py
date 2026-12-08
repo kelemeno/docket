@@ -250,12 +250,14 @@ def rules(reg):
              "agents thread if the task has none, labelled exactly \"agents thread\". A linked thread labelled as the "
              "wrong one of the two (the linked \"agents thread\" is the review request to people): send it again with the "
              "right label. Don't add tasks for this.")
-    missing = [t for t in ours if not any(x["label"] == "people thread" for x in t["sources"])
-               and any(tasks.pr_key(x["link"]) for x in t["sources"])]
+    # the agent's own PR for each: not one the refresh linked since (a PR it builds on has its own threads)
+    missing = [(t, pr) for t in ours if not any(x["label"] == "people thread" for x in t["sources"])
+               for pr in [next((x["link"] for x in t["aag"]["sources"] if tasks.pr_key(x["link"])), None)] if pr]
     if missing:
-        text += (" The agent's tasks with no people thread linked yet, with their PRs: "
-                 + "; ".join(f"{t['id']} ({', '.join(dict.fromkeys(re.sub(r'(/pull/\d+).*', r'\1', x['link']) for x in t['sources'] if tasks.pr_key(x['link'])))})" for t in missing)
-                 + ". For each, search that channel for its PR's link too, and link the people thread if there is one.")
+        text += (" The agent's tasks with no people thread linked yet, and the PR each is about: "
+                 + "; ".join(f"{t['id']} ({pr})" for t, pr in missing)
+                 + ". For each, search that channel for its PR's link too, and link the people thread of that PR if there "
+                 "is one. A thread about another PR goes on that PR's task, never on one that only mentions it.")
     return text.replace("{who}", "\0").replace("{", "{{").replace("}", "}}").replace("\0", "{who}")
 
 
