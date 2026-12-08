@@ -249,6 +249,13 @@ window.docketPage = function (el, opts = {}) {
     const listed = new Set((data.tasks || []).map((x) => x.id));
     const shown = f.tasks.filter((t) => col(t) !== "done" || new Date(t.statusAt || t.updatedAt).toLocaleDateString("sv") === data.today);
     const ln = (href, text) => /^https:\/\//.test(href || "") ? `<a href="${esc(href)}" target="_blank" rel="noopener">${text}</a>` : "";
+    // its PR's threads as the list names them (the agents', the people's), else the one aag gives
+    const threadsOf = (t) => {
+      const mine = (data.tasks || []).find((x) => x.aag && (String(x.aag.id) === String(t.id) || x.id === "aag-" + t.id));
+      const named = ["people", "agents"].map((k) => ((mine && mine.sources) || []).find((s) => s.label === k + " thread" && s.link))
+        .filter(Boolean).map((s) => ln(s.link, s.label.split(" ")[0] + " thread"));
+      return named.length ? named : [ln(t.thread, "thread")];
+    };
     const row = (t, tone) => {
       const p = t.pr;
       const facts = p ? [ln(p.url, esc(p.key.split("/")[1])), CI[p.ci], p.draft && "draft", p.conflicts && "conflicts",
@@ -257,7 +264,7 @@ window.docketPage = function (el, opts = {}) {
       // a working agent's next move is what it does now (t.now), with how long its run has gone on
       const since = t.now && Math.round((Date.now() - Date.parse(t.now.since)) / 60e3);
       const sub = [`<span class="st ${tone}">${esc(t.next)}</span>`, t.now && `run ${since < 60 ? since + " min" : Math.round(since / 60) + " h"}`, facts,
-                   ln(t.dm, "DM"), ln(t.thread, "thread"), t.embargo && "embargo", t.cost >= 1 && "$" + Math.round(t.cost),
+                   ln(t.dm, "DM"), ...threadsOf(t), t.embargo && "embargo", t.cost >= 1 && "$" + Math.round(t.cost),
                    listed.has("aag-" + t.id) && "on your list"].filter(Boolean).join(" · ");
       return `<div class="pr">${ln(t.dm || (p && p.url) || t.thread, esc(t.title)) || esc(t.title)}<div class="s">${sub}</div></div>`;
     };
