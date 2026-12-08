@@ -217,6 +217,7 @@ class Reconcile(unittest.TestCase):
         self.assertIn("leave those out", rule)
         self.assertIn("agents' channel (C9)", rule)
         self.assertIn('labelled exactly "people thread"', rule)
+        self.assertIn("no people thread linked yet, with their PRs: aag-7 (https://github.com/o/r/pull/7)", rule)
         aag._feed.update(error="timed out")
         self.assertIn("can't be read", aag.rules(reg))
         self.assertNotIn("one per thread", aag.rules({"tasks": []}))

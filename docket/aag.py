@@ -246,9 +246,16 @@ def rules(reg):
              "as a reply in the agents thread isn't a thread of its own. Once per run, search that channel for \"asks for "
              "your review\" in the last 14 days, and for each request that starts a thread of its own, link it to the open "
              "task about its PR (the agent's, or a review {who} is asked for) as a source labelled exactly \"people thread\" "
-             "(the thread's first message). For a PR with news in this run, also link the agents thread if the task has "
-             "none, labelled exactly \"agents thread\". A linked thread labelled as the wrong one of the two: send it "
-             "again with the right label. Don't add tasks for this.")
+             "(the thread's first message), in an update of that task. For a PR with news in this run, also link the "
+             "agents thread if the task has none, labelled exactly \"agents thread\". A linked thread labelled as the "
+             "wrong one of the two (the linked \"agents thread\" is the review request to people): send it again with the "
+             "right label. Don't add tasks for this.")
+    missing = [t for t in ours if not any(x["label"] == "people thread" for x in t["sources"])
+               and any(tasks.pr_key(x["link"]) for x in t["sources"])]
+    if missing:
+        text += (" The agent's tasks with no people thread linked yet, with their PRs: "
+                 + "; ".join(f"{t['id']} ({', '.join(dict.fromkeys(re.sub(r'(/pull/\d+).*', r'\1', x['link']) for x in t['sources'] if tasks.pr_key(x['link'])))})" for t in missing)
+                 + ". For each, search that channel for its PR's link too, and link the people thread if there is one.")
     return text.replace("{who}", "\0").replace("{", "{{").replace("}", "}}").replace("\0", "{who}")
 
 
